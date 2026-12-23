@@ -1,9 +1,9 @@
-<!doctype html>
-<html lang="ar">
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Hand Bones — Green Screen Box</title>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vision Glass Studio v2</title>
   <style>
     * { box-sizing: border-box; }
     html, body {
@@ -11,320 +11,407 @@
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: #0d0f14;
-      font-family: "Segoe UI", Tahoma, Arial, sans-serif;
-      color: #e6e9ef;
+      background: #070b12;
+      font-family: system-ui, -apple-system, sans-serif;
+      color: #f8fafc;
     }
-    #stage { position: relative; width: 100vw; height: 100vh; }
-    video, canvas {
-      position: absolute;
+    #cam {
+      position: fixed;
       inset: 0;
       width: 100%;
       height: 100%;
-      object-fit: contain;
-      transform: scaleX(-1);
+      object-fit: cover;
+      z-index: 1;
     }
-    #hud {
+    #scene {
       position: fixed;
-      top: 14px;
-      right: 14px;
-      z-index: 20;
-      background: rgba(24, 26, 31, 0.92);
-      border: 1px solid #343a46;
-      border-radius: 8px;
-      padding: 10px 12px;
-      display: flex;
-      flex-direction: column;
-      gap: 7px;
-      width: 268px;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 2;
+      touch-action: none;
     }
-    #status, #perf { font-size: 11.5px; text-align: right; line-height: 1.35; }
-    #status { color: #93c5fd; }
-    #perf { color: #fbbf24; font-family: Consolas, monospace; }
-    .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-    button {
-      background: #262a33;
-      color: #e6e9ef;
-      border: 1px solid #3d4452;
-      border-radius: 5px;
+    .hud {
+      position: fixed;
+      top: 12px;
+      left: 12px;
+      right: 12px;
+      z-index: 3;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      justify-content: space-between;
+      align-items: center;
+      pointer-events: none;
+    }
+    .bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      pointer-events: auto;
+      background: rgba(10, 15, 28, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      backdrop-filter: blur(12px);
       padding: 6px 8px;
-      font-size: 11.5px;
+      border-radius: 12px;
+    }
+    select, button, input[type="range"] {
+      background: rgba(30, 41, 59, 0.85);
+      color: #f8fafc;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 12px;
       cursor: pointer;
     }
-    button:hover { background: #313642; }
+    button.active {
+      background: #0284c7;
+      border-color: #38bdf8;
+    }
+    label {
+      font-size: 11px;
+      color: #cbd5e1;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .status {
+      pointer-events: auto;
+      background: rgba(10, 15, 28, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      backdrop-filter: blur(12px);
+      padding: 7px 12px;
+      border-radius: 12px;
+      font-size: 12px;
+    }
   </style>
 </head>
 <body>
-  <div id="hud">
-    <div id="status">جاري التحميل...</div>
-    <div id="perf">Inference: -- ms | Mode: AI</div>
-    <div class="btn-row">
-      <button id="clear-btn" type="button">مسح المربع</button>
-      <button id="mode-btn" type="button">الوضع: AI خفيف</button>
-    </div>
-  </div>
+  <video id="cam" autoplay playsinline muted></video>
+  <canvas id="scene"></canvas>
 
-  <div id="stage">
-    <video id="cam" autoplay playsinline muted></video>
-    <canvas id="canvas"></canvas>
+  <div class="hud">
+    <div class="bar">
+      <select id="cameraSelect" title="اختيار الكاميرا"></select>
+      <button id="refreshCams">تحديث</button>
+      <button id="mirrorBtn">عكس: تلقائي</button>
+      <button id="lockBtn" class="active">قفل التثبيت: مفعل</button>
+      <button id="recenterBtn">توسيط</button>
+      <label>العمق
+        <input id="depthRange" type="range" min="-2.2" max="1.8" step="0.05" value="0" />
+      </label>
+      <button id="resetBtn">تصفير</button>
+    </div>
+    <div class="status" id="status">جاهز للتشغيل...</div>
   </div>
 
   <script type="module">
-    import { HandLandmarker, FilesetResolver } from "https://esm.sh/@mediapipe/tasks-vision@0.10.14";
+    import * as THREE from "https://unpkg.com/three@0.165.0/build/three.module.js";
 
-    const cam = document.getElementById("cam");
-    const canvas = document.getElementById("canvas");
-    const ctx = canvas.getContext("2d", { alpha: true });
+    const KEY = "vision_glass_v2_state";
+    const video = document.getElementById("cam");
+    const canvas = document.getElementById("scene");
+    const cameraSelect = document.getElementById("cameraSelect");
     const statusEl = document.getElementById("status");
-    const perfEl = document.getElementById("perf");
-    const clearBtn = document.getElementById("clear-btn");
-    const modeBtn = document.getElementById("mode-btn");
+    const mirrorBtn = document.getElementById("mirrorBtn");
+    const lockBtn = document.getElementById("lockBtn");
+    const depthRange = document.getElementById("depthRange");
 
-    let handLandmarker = null;
-    let fastMode = false; // false = AI, true = اختبار يدوي بالماوس/اللمس
-    let isBoxActive = false;
-    let boxRect = null;
-    let busy = false;
-    let lastInferMs = 0;
+    let stream = null;
+    let mirrorMode = "auto"; // auto | on | off
+    let isLocked = true;
+    let isDragging = false;
+    let lastPointer = { x: 0, y: 0 };
+    let targetYaw = 0;
+    let targetPitch = 0;
 
-    let manualPts = [null, null];
-    let activeDragIdx = -1;
+    // إعداد Three.js
+    const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
 
-    const TOUCH_THRESHOLD = 0.085;
-    const HAND_BONES = [
-      [0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],
-      [5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],
-      [13,17],[0,17],[17,18],[18,19],[19,20]
-    ];
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.set(0, 0, 4.2);
 
-    clearBtn.addEventListener("click", () => {
-      isBoxActive = false;
-      boxRect = null;
-      manualPts = [null, null];
-      statusEl.textContent = fastMode
-        ? "وضع اختبار يدوي: اسحب نقطتين بالماوس/اللمس"
-        : "المس طرفي السبابة معاً لإنشاء مربع";
-    });
+    scene.add(new THREE.AmbientLight(0xffffff, 0.9));
+    const keyLight = new THREE.DirectionalLight(0x7dd3fc, 1.6);
+    keyLight.position.set(3, 4, 5);
+    scene.add(keyLight);
 
-    modeBtn.addEventListener("click", () => {
-      fastMode = !fastMode;
-      isBoxActive = false;
-      boxRect = null;
-      modeBtn.textContent = fastMode ? "الوضع: اختبار يدوي" : "الوضع: AI خفيف";
-      statusEl.textContent = fastMode
-        ? "وضع اختبار يدوي (بدون كاميرا AI): اسحب نقطتين"
-        : "المس طرفي السبابة معاً لإنشاء مربع";
-      perfEl.textContent = `Inference: ${fastMode ? "0" : Math.round(lastInferMs)} ms | Mode: ${fastMode ? "Manual" : "AI"}`;
-    });
+    // إنشاء واجهة 2D داخل نسيج 3D لوضوح أعلى من المكعب الأزرق
+    const hudCanvas = document.createElement("canvas");
+    hudCanvas.width = 1024;
+    hudCanvas.height = 640;
+    const hudCtx = hudCanvas.getContext("2d");
+    const hudTexture = new THREE.CanvasTexture(hudCanvas);
+    hudTexture.colorSpace = THREE.SRGBColorSpace;
 
-    function getVideoDrawRect() {
-      const cw = canvas.width;
-      const ch = canvas.height;
-      const vw = cam.videoWidth || 640;
-      const vh = cam.videoHeight || 480;
-      const scale = Math.min(cw / vw, ch / vh);
-      const dw = vw * scale;
-      const dh = vh * scale;
-      const dx = (cw - dw) * 0.5;
-      const dy = (ch - dh) * 0.5;
-      return { dx, dy, dw, dh };
-    }
+    function drawPanelTexture() {
+      const now = new Date().toLocaleTimeString("ar-DZ", { hour: "2-digit", minute: "2-digit" });
+      hudCtx.clearRect(0, 0, hudCanvas.width, hudCanvas.height);
 
-    function toCanvasPoint(nx, ny, rect) {
-      return {
-        x: rect.dx + nx * rect.dw,
-        y: rect.dy + ny * rect.dh
-      };
-    }
+      // خلفية زجاجية
+      hudCtx.fillStyle = "rgba(15, 23, 42, 0.68)";
+      hudCtx.beginPath();
+      hudCtx.roundRect(24, 24, 976, 592, 44);
+      hudCtx.fill();
 
-    function pointerToCanvas(e) {
-      const r = canvas.getBoundingClientRect();
-      const x = r.width - (e.clientX - r.left);
-      const y = e.clientY - r.top;
-      return {
-        x: (x / Math.max(1, r.width)) * canvas.width,
-        y: (y / Math.max(1, r.height)) * canvas.height
-      };
-    }
+      // إطار مضيء
+      hudCtx.strokeStyle = "rgba(56, 189, 248, 0.9)";
+      hudCtx.lineWidth = 6;
+      hudCtx.stroke();
 
-    canvas.addEventListener("pointerdown", (e) => {
-      if (!fastMode) return;
-      const pt = pointerToCanvas(e);
-      if (!manualPts[0]) {
-        manualPts[0] = pt;
-        activeDragIdx = 0;
-      } else if (!manualPts[1]) {
-        manualPts[1] = pt;
-        activeDragIdx = 1;
-        isBoxActive = true;
-      } else {
-        const d0 = Math.hypot(pt.x - manualPts[0].x, pt.y - manualPts[0].y);
-        const d1 = Math.hypot(pt.x - manualPts[1].x, pt.y - manualPts[1].y);
-        activeDragIdx = d0 < d1 ? 0 : 1;
-        manualPts[activeDragIdx] = pt;
+      // شريط علوي
+      hudCtx.fillStyle = "#38bdf8";
+      hudCtx.font = "bold 40px system-ui, sans-serif";
+      hudCtx.fillText("VISION GLASS", 74, 105);
+
+      hudCtx.fillStyle = "#e2e8f0";
+      hudCtx.font = "34px system-ui, sans-serif";
+      hudCtx.fillText(now, 810, 105);
+
+      // بطاقات داخلية
+      const cards = [
+        { x: 74, y: 170, title: "Spatial Anchor", val: isLocked ? "LOCKED" : "FREE" },
+        { x: 530, y: 170, title: "Camera Feed", val: cameraSelect.selectedOptions[0]?.text || "Default" },
+        { x: 74, y: 365, title: "Depth Z", val: `${Number(depthRange.value).toFixed(2)}m` },
+        { x: 530, y: 365, title: "Gesture Mode", val: "Drag / Pinch Ready" }
+      ];
+
+      for (const c of cards) {
+        hudCtx.fillStyle = "rgba(30, 41, 59, 0.85)";
+        hudCtx.beginPath();
+        hudCtx.roundRect(c.x, c.y, 420, 150, 26);
+        hudCtx.fill();
+
+        hudCtx.fillStyle = "#94a3b8";
+        hudCtx.font = "28px system-ui, sans-serif";
+        hudCtx.fillText(c.title, c.x + 28, c.y + 56);
+
+        hudCtx.fillStyle = "#ffffff";
+        hudCtx.font = "bold 30px system-ui, sans-serif";
+        hudCtx.fillText(c.val.slice(0, 22), c.x + 28, c.y + 114);
       }
+
+      hudTexture.needsUpdate = true;
+    }
+
+    const panelGroup = new THREE.Group();
+    const glassMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(2.3, 1.44, 0.08),
+      [
+        new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.3 }),
+        new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.3 }),
+        new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.2 }),
+        new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.4 }),
+        new THREE.MeshBasicMaterial({ map: hudTexture, transparent: true }),
+        new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.6 })
+      ]
+    );
+    const edgeLines = new THREE.LineSegments(
+      new THREE.EdgesGeometry(glassMesh.geometry),
+      new THREE.LineBasicMaterial({ color: 0x7dd3fc })
+    );
+    panelGroup.add(glassMesh, edgeLines);
+    scene.add(panelGroup);
+
+    function saveState() {
+      const state = {
+        deviceId: cameraSelect.value || "",
+        mirrorMode,
+        isLocked,
+        pos: { x: panelGroup.position.x, y: panelGroup.position.y, z: panelGroup.position.z },
+        rot: { x: panelGroup.rotation.x, y: panelGroup.rotation.y, z: panelGroup.rotation.z }
+      };
+      localStorage.setItem(KEY, JSON.stringify(state));
+    }
+
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(KEY);
+        if (!raw) return null;
+        const s = JSON.parse(raw);
+        mirrorMode = s.mirrorMode || "auto";
+        isLocked = s.isLocked ?? true;
+        if (s.pos) {
+          panelGroup.position.set(s.pos.x ?? 0, s.pos.y ?? 0, s.pos.z ?? 0);
+          depthRange.value = String(panelGroup.position.z);
+        }
+        if (s.rot) {
+          panelGroup.rotation.set(s.rot.x ?? 0, s.rot.y ?? 0, s.rot.z ?? 0);
+        }
+        updateButtons();
+        return s;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function applyMirror(label = "") {
+      const lower = label.toLowerCase();
+      const isFront = lower.includes("front") || lower.includes("webcam") || lower.includes("user");
+      const shouldMirror = mirrorMode === "on" || (mirrorMode === "auto" && isFront);
+      video.style.transform = shouldMirror ? "scaleX(-1)" : "scaleX(1)";
+      mirrorBtn.textContent =
+        mirrorMode === "auto" ? "عكس: تلقائي" : mirrorMode === "on" ? "عكس: مفعل" : "عكس: مغلق";
+    }
+
+    function updateButtons() {
+      lockBtn.textContent = isLocked ? "قفل التثبيت: مفعل" : "قفل التثبيت: حر";
+      lockBtn.classList.toggle("active", isLocked);
+      drawPanelTexture();
+    }
+
+    async function listCameras(preferredId = "") {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const cams = devices.filter(d => d.kind === "videoinput");
+      cameraSelect.innerHTML = "";
+      cams.forEach((cam, idx) => {
+        const opt = document.createElement("option");
+        opt.value = cam.deviceId;
+        opt.textContent = cam.label || `Camera ${idx + 1}`;
+        cameraSelect.appendChild(opt);
+      });
+      if (preferredId && cams.some(c => c.deviceId === preferredId)) {
+        cameraSelect.value = preferredId;
+      }
+      drawPanelTexture();
+    }
+
+    async function startStream(deviceId = "") {
+      if (stream) stream.getTracks().forEach(t => t.stop());
+
+      const baseVideo = deviceId
+        ? { deviceId: { exact: deviceId } }
+        : { facingMode: { ideal: "environment" } };
+
+      const attempts = [
+        { video: { ...baseVideo, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+        { video: baseVideo, audio: false },
+        { video: true, audio: false }
+      ];
+
+      for (const constraints of attempts) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia(constraints);
+          video.srcObject = stream;
+          const track = stream.getVideoTracks()[0];
+          const label = track?.label || "";
+          await listCameras(track?.getSettings()?.deviceId || deviceId);
+          applyMirror(label);
+          statusEl.textContent = `متصل: ${label || "كاميرا"}`;
+          saveState();
+          return;
+        } catch (_) {}
+      }
+      statusEl.textContent = "تعذر تشغيل الكاميرا (تحقق من الأذونات أو HTTPS)";
+    }
+
+    // سحب وتحريك اللوحة بالماوس أو اللمس
+    canvas.addEventListener("pointerdown", (e) => {
+      isDragging = true;
+      lastPointer = { x: e.clientX, y: e.clientY };
     });
 
     window.addEventListener("pointermove", (e) => {
-      if (!fastMode || activeDragIdx < 0) return;
-      manualPts[activeDragIdx] = pointerToCanvas(e);
+      const nx = (e.clientX / window.innerWidth) * 2 - 1;
+      const ny = (e.clientY / window.innerHeight) * 2 - 1;
+
+      if (isDragging) {
+        const dx = (e.clientX - lastPointer.x) / 220;
+        const dy = (e.clientY - lastPointer.y) / 220;
+        panelGroup.position.x += dx;
+        panelGroup.position.y -= dy;
+        lastPointer = { x: e.clientX, y: e.clientY };
+      } else if (!isLocked) {
+        targetYaw = nx * 0.35;
+        targetPitch = -ny * 0.22;
+      }
     });
 
     window.addEventListener("pointerup", () => {
-      activeDragIdx = -1;
+      if (isDragging) {
+        isDragging = false;
+        saveState();
+      }
     });
 
-    function resize() {
-      canvas.width = window.innerWidth;
-      canvas.height = window.innerHeight;
-    }
-    window.addEventListener("resize", resize);
-    resize();
+    canvas.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      panelGroup.position.z = THREE.MathUtils.clamp(panelGroup.position.z - e.deltaY * 0.0015, -2.2, 1.8);
+      depthRange.value = String(panelGroup.position.z);
+      drawPanelTexture();
+      saveState();
+    }, { passive: false });
 
-    function drawHandBones(landmarks, color, drawRect) {
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      for (const [a, b] of HAND_BONES) {
-        const pa = toCanvasPoint(landmarks[a].x, landmarks[a].y, drawRect);
-        const pb = toCanvasPoint(landmarks[b].x, landmarks[b].y, drawRect);
-        ctx.moveTo(pa.x, pa.y);
-        ctx.lineTo(pb.x, pb.y);
+    depthRange.addEventListener("input", () => {
+      panelGroup.position.z = Number(depthRange.value);
+      drawPanelTexture();
+      saveState();
+    });
+
+    cameraSelect.addEventListener("change", () => startStream(cameraSelect.value));
+    document.getElementById("refreshCams").addEventListener("click", () => listCameras(cameraSelect.value));
+
+    mirrorBtn.addEventListener("click", () => {
+      mirrorMode = mirrorMode === "auto" ? "on" : mirrorMode === "on" ? "off" : "auto";
+      applyMirror(cameraSelect.selectedOptions[0]?.text || "");
+      saveState();
+    });
+
+    lockBtn.addEventListener("click", () => {
+      isLocked = !isLocked;
+      if (isLocked) {
+        targetYaw = 0;
+        targetPitch = 0;
       }
-      ctx.stroke();
+      updateButtons();
+      saveState();
+    });
 
-      for (let i = 0; i < landmarks.length; i++) {
-        const p = toCanvasPoint(landmarks[i].x, landmarks[i].y, drawRect);
-        const isTip = i === 8;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, isTip ? 8 : 4, 0, Math.PI * 2);
-        ctx.fillStyle = isTip ? "#38bdf8" : "#f8fafc";
-        ctx.fill();
-        ctx.strokeStyle = color;
-        ctx.lineWidth = 1.6;
-        ctx.stroke();
-      }
+    document.getElementById("recenterBtn").addEventListener("click", () => {
+      panelGroup.position.set(0, 0, 0);
+      panelGroup.rotation.set(0, 0, 0);
+      depthRange.value = "0";
+      drawPanelTexture();
+      saveState();
+    });
+
+    document.getElementById("resetBtn").addEventListener("click", () => {
+      localStorage.removeItem(KEY);
+      panelGroup.position.set(0, 0, 0);
+      panelGroup.rotation.set(0, 0, 0);
+      depthRange.value = "0";
+      mirrorMode = "auto";
+      isLocked = true;
+      updateButtons();
+      statusEl.textContent = "تم تصفير الإعدادات";
+    });
+
+    window.addEventListener("resize", () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) saveState();
+    });
+
+    const saved = loadState();
+    drawPanelTexture();
+    setInterval(drawPanelTexture, 15000);
+    await startStream(saved?.deviceId || "");
+
+    function animate() {
+      requestAnimationFrame(animate);
+      panelGroup.rotation.y += (targetYaw - panelGroup.rotation.y) * 0.08;
+      panelGroup.rotation.x += (targetPitch - panelGroup.rotation.x) * 0.08;
+      renderer.render(scene, camera);
     }
-
-    // Green Screen صافي بدون شفافية أو تدرج حواف لتسهيل العزل بالكروما
-    function drawBox(rect) {
-      const { x, y, w, h } = rect;
-      ctx.save();
-      ctx.imageSmoothingEnabled = false;
-      ctx.fillStyle = "#00FF00";
-      ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
-      ctx.restore();
-    }
-
-    function updateBoxFromPoints(p1, p2) {
-      const x = Math.min(p1.x, p2.x);
-      const y = Math.min(p1.y, p2.y);
-      const w = Math.max(16, Math.abs(p2.x - p1.x));
-      const h = Math.max(16, Math.abs(p2.y - p1.y));
-      boxRect = { x, y, w, h };
-    }
-
-    async function init() {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
-          audio: false
-        });
-        cam.srcObject = stream;
-        await cam.play();
-
-        const vision = await FilesetResolver.forVisionTasks(
-          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
-        );
-        const modelAssetPath =
-          "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
-
-        handLandmarker = await HandLandmarker.createFromOptions(vision, {
-          baseOptions: { modelAssetPath, delegate: "CPU" },
-          runningMode: "VIDEO",
-          numHands: 2,
-          minHandDetectionConfidence: 0.45,
-          minTrackingConfidence: 0.45
-        });
-
-        statusEl.textContent = "جاهز ✓ المس طرفي السبابة معاً";
-        tick();
-      } catch (err) {
-        console.error(err);
-        statusEl.textContent = "تعذر التحميل — يمكنك التبديل للاختبار اليدوي";
-        tick();
-      }
-    }
-
-    function tick() {
-      const w = canvas.width;
-      const h = canvas.height;
-      ctx.clearRect(0, 0, w, h);
-
-      if (fastMode) {
-        const [p0, p1] = manualPts;
-        for (const p of [p0, p1]) {
-          if (!p) continue;
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, 8, 0, Math.PI * 2);
-          ctx.fillStyle = "#38bdf8";
-          ctx.fill();
-        }
-        if (p0 && p1) {
-          ctx.strokeStyle = "rgba(148, 163, 184, 0.7)";
-          ctx.setLineDash([6, 6]);
-          ctx.beginPath();
-          ctx.moveTo(p0.x, p0.y);
-          ctx.lineTo(p1.x, p1.y);
-          ctx.stroke();
-          ctx.setLineDash([]);
-
-          if (isBoxActive) {
-            updateBoxFromPoints(p0, p1);
-            if (boxRect) drawBox(boxRect);
-          }
-        }
-        requestAnimationFrame(tick);
-        return;
-      }
-
-      if (handLandmarker && cam.readyState >= 2 && !busy) {
-        busy = true;
-        const drawRect = getVideoDrawRect();
-        const t0 = performance.now();
-        const res = handLandmarker.detectForVideo(cam, t0);
-        lastInferMs = performance.now() - t0;
-        perfEl.textContent = `Inference: ${Math.round(lastInferMs)} ms | Mode: AI`;
-
-        const hands = res.landmarks || [];
-        if (hands[0]) drawHandBones(hands[0], "#2d7ff9", drawRect);
-        if (hands[1]) drawHandBones(hands[1], "#2ecc71", drawRect);
-
-        if (hands.length >= 2) {
-          const tip1 = hands[0][8];
-          const tip2 = hands[1][8];
-          const dist = Math.hypot(tip1.x - tip2.x, tip1.y - tip2.y);
-
-          if (!isBoxActive && dist < TOUCH_THRESHOLD) {
-            isBoxActive = true;
-            statusEl.textContent = "تم التفعيل! حرّك أصابعك لتغيير الحجم";
-          }
-
-          if (isBoxActive) {
-            const p1 = toCanvasPoint(tip1.x, tip1.y, drawRect);
-            const p2 = toCanvasPoint(tip2.x, tip2.y, drawRect);
-            updateBoxFromPoints(p1, p2);
-          }
-        }
-
-        if (isBoxActive && boxRect) drawBox(boxRect);
-        busy = false;
-      }
-
-      requestAnimationFrame(tick);
-    }
-
-    init();
+    animate();
   </script>
 </body>
 </html>
