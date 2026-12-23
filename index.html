@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="ar">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Hand Bones — Green Screen Box</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0d0f14;
+      font-family: "Segoe UI", Tahoma, Arial, sans-serif;
+      color: #e6e9ef;
+    }
+    #stage { position: relative; width: 100vw; height: 100vh; }
+    video, canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      transform: scaleX(-1);
+    }
+    #hud {
+      position: fixed;
+      top: 14px;
+      right: 14px;
+      z-index: 20;
+      background: rgba(24, 26, 31, 0.92);
+      border: 1px solid #343a46;
+      border-radius: 8px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      width: 268px;
+    }
+    #status, #perf { font-size: 11.5px; text-align: right; line-height: 1.35; }
+    #status { color: #93c5fd; }
+    #perf { color: #fbbf24; font-family: Consolas, monospace; }
+    .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    button {
+      background: #262a33;
+      color: #e6e9ef;
+      border: 1px solid #3d4452;
+      border-radius: 5px;
+      padding: 6px 8px;
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+    button:hover { background: #313642; }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <div id="status">جاري التحميل...</div>
+    <div id="perf">Inference: -- ms | Mode: AI</div>
+    <div class="btn-row">
+      <button id="clear-btn" type="button">مسح المربع</button>
+      <button id="mode-btn" type="button">الوضع: AI خفيف</button>
+    </div>
+  </div>
+
+  <div id="stage">
+    <video id="cam" autoplay playsinline muted></video>
+    <canvas id="canvas"></canvas>
+  </div>
+
+  <script type="module">
+    import { HandLandmarker, FilesetResolver } from "https://esm.sh/@mediapipe/tasks-vision@0.10.14";
+
+    const cam = document.getElementById("cam");
+    const canvas = document.getElementById("canvas");
+    const ctx = canvas.getContext("2d", { alpha: true });
+    const statusEl = document.getElementById("status");
+    const perfEl = document.getElementById("perf");
+    const clearBtn = document.getElementById("clear-btn");
+    const modeBtn = document.getElementById("mode-btn");
+
+    let handLandmarker = null;
+    let fastMode = false; // false = AI, true = اختبار يدوي بالماوس/اللمس
+    let isBoxActive = false;
+    let boxRect = null;
+    let busy = false;
+    let lastInferMs = 0;
+
+    let manualPts = [null, null];
+    let activeDragIdx = -1;
+
+    const TOUCH_THRESHOLD = 0.085;
+    const HAND_BONES = [
+      [0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],
+      [5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],
+      [13,17],[0,17],[17,18],[18,19],[19,20]
+    ];
+
+    clearBtn.addEventListener("click", () => {
+      isBoxActive = false;
+      boxRect = null;
+      manualPts = [null, null];
+      statusEl.textContent = fastMode
+        ? "وضع اختبار يدوي: اسحب نقطتين بالماوس/اللمس"
+        : "المس طرفي السبابة معاً لإنشاء مربع";
+    });
+
+    modeBtn.addEventListener("click", () => {
+      fastMode = !fastMode;
+      isBoxActive = false;
+      boxRect = null;
+      modeBtn.textContent = fastMode ? "الوضع: اختبار يدوي" : "الوضع: AI خفيف";
+      statusEl.textContent = fastMode
+        ? "وضع اختبار يدوي (بدون كاميرا AI): اسحب نقطتين"
+        : "المس طرفي السبابة معاً لإنشاء مربع";
+      perfEl.textContent = `Inference: ${fastMode ? "0" : Math.round(lastInferMs)} ms | Mode: ${fastMode ? "Manual" : "AI"}`;
+    });
+
+    function getVideoDrawRect() {
+      const cw = canvas.width;
+      const ch = canvas.height;
+      const vw = cam.videoWidth || 640;
+      const vh = cam.videoHeight || 480;
+      const scale = Math.min(cw / vw, ch / vh);
+      const dw = vw * scale;
+      const dh = vh * scale;
+      const dx = (cw - dw) * 0.5;
+      const dy = (ch - dh) * 0.5;
+      return { dx, dy, dw, dh };
+    }
+
+    function toCanvasPoint(nx, ny, rect) {
+      return {
+        x: rect.dx + nx * rect.dw,
+        y: rect.dy + ny * rect.dh
+      };
+    }
+
+    function pointerToCanvas(e) {
+      const r = canvas.getBoundingClientRect();
+      const x = r.width - (e.clientX - r.left);
+      const y = e.clientY - r.top;
+      return {
+        x: (x / Math.max(1, r.width)) * canvas.width,
+        y: (y / Math.max(1, r.height)) * canvas.height
+      };
+    }
+
+    canvas.addEventListener("pointerdown", (e) => {
+      if (!fastMode) return;
+      const pt = pointerToCanvas(e);
+      if (!manualPts[0]) {
+        manualPts[0] = pt;
+        activeDragIdx = 0;
+      } else if (!manualPts[1]) {
+        manualPts[1] = pt;
+        activeDragIdx = 1;
+        isBoxActive = true;
+      } else {
+        const d0 = Math.hypot(pt.x - manualPts[0].x, pt.y - manualPts[0].y);
+        const d1 = Math.hypot(pt.x - manualPts[1].x, pt.y - manualPts[1].y);
+        activeDragIdx = d0 < d1 ? 0 : 1;
+        manualPts[activeDragIdx] = pt;
+      }
+    });
+
+    window.addEventListener("pointermove", (e) => {
+      if (!fastMode || activeDragIdx < 0) return;
+      manualPts[activeDragIdx] = pointerToCanvas(e);
+    });
+
+    window.addEventListener("pointerup", () => {
+      activeDragIdx = -1;
+    });
+
+    function resize() {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+    }
+    window.addEventListener("resize", resize);
+    resize();
+
+    function drawHandBones(landmarks, color, drawRect) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      for (const [a, b] of HAND_BONES) {
+        const pa = toCanvasPoint(landmarks[a].x, landmarks[a].y, drawRect);
+        const pb = toCanvasPoint(landmarks[b].x, landmarks[b].y, drawRect);
+        ctx.moveTo(pa.x, pa.y);
+        ctx.lineTo(pb.x, pb.y);
+      }
+      ctx.stroke();
+
+      for (let i = 0; i < landmarks.length; i++) {
+        const p = toCanvasPoint(landmarks[i].x, landmarks[i].y, drawRect);
+        const isTip = i === 8;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, isTip ? 8 : 4, 0, Math.PI * 2);
+        ctx.fillStyle = isTip ? "#38bdf8" : "#f8fafc";
+        ctx.fill();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      }
+    }
+
+    // Green Screen صافي بدون شفافية أو تدرج حواف لتسهيل العزل بالكروما
+    function drawBox(rect) {
+      const { x, y, w, h } = rect;
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      ctx.fillStyle = "#00FF00";
+      ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+      ctx.restore();
+    }
+
+    function updateBoxFromPoints(p1, p2) {
+      const x = Math.min(p1.x, p2.x);
+      const y = Math.min(p1.y, p2.y);
+      const w = Math.max(16, Math.abs(p2.x - p1.x));
+      const h = Math.max(16, Math.abs(p2.y - p1.y));
+      boxRect = { x, y, w, h };
+    }
+
+    async function init() {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
+          audio: false
+        });
+        cam.srcObject = stream;
+        await cam.play();
+
+        const vision = await FilesetResolver.forVisionTasks(
+          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+        );
+        const modelAssetPath =
+          "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+
+        handLandmarker = await HandLandmarker.createFromOptions(vision, {
+          baseOptions: { modelAssetPath, delegate: "CPU" },
+          runningMode: "VIDEO",
+          numHands: 2,
+          minHandDetectionConfidence: 0.45,
+          minTrackingConfidence: 0.45
+        });
+
+        statusEl.textContent = "جاهز ✓ المس طرفي السبابة معاً";
+        tick();
+      } catch (err) {
+        console.error(err);
+        statusEl.textContent = "تعذر التحميل — يمكنك التبديل للاختبار اليدوي";
+        tick();
+      }
+    }
+
+    function tick() {
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+
+      if (fastMode) {
+        const [p0, p1] = manualPts;
+        for (const p of [p0, p1]) {
+          if (!p) continue;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 8, 0, Math.PI * 2);
+          ctx.fillStyle = "#38bdf8";
+          ctx.fill();
+        }
+        if (p0 && p1) {
+          ctx.strokeStyle = "rgba(148, 163, 184, 0.7)";
+          ctx.setLineDash([6, 6]);
+          ctx.beginPath();
+          ctx.moveTo(p0.x, p0.y);
+          ctx.lineTo(p1.x, p1.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          if (isBoxActive) {
+            updateBoxFromPoints(p0, p1);
+            if (boxRect) drawBox(boxRect);
+          }
+        }
+        requestAnimationFrame(tick);
+        return;
+      }
+
+      if (handLandmarker && cam.readyState >= 2 && !busy) {
+        busy = true;
+        const drawRect = getVideoDrawRect();
+        const t0 = performance.now();
+        const res = handLandmarker.detectForVideo(cam, t0);
+        lastInferMs = performance.now() - t0;
+        perfEl.textContent = `Inference: ${Math.round(lastInferMs)} ms | Mode: AI`;
+
+        const hands = res.landmarks || [];
+        if (hands[0]) drawHandBones(hands[0], "#2d7ff9", drawRect);
+        if (hands[1]) drawHandBones(hands[1], "#2ecc71", drawRect);
+
+        if (hands.length >= 2) {
+          const tip1 = hands[0][8];
+          const tip2 = hands[1][8];
+          const dist = Math.hypot(tip1.x - tip2.x, tip1.y - tip2.y);
+
+          if (!isBoxActive && dist < TOUCH_THRESHOLD) {
+            isBoxActive = true;
+            statusEl.textContent = "تم التفعيل! حرّك أصابعك لتغيير الحجم";
+          }
+
+          if (isBoxActive) {
+            const p1 = toCanvasPoint(tip1.x, tip1.y, drawRect);
+            const p2 = toCanvasPoint(tip2.x, tip2.y, drawRect);
+            updateBoxFromPoints(p1, p2);
+          }
+        }
+
+        if (isBoxActive && boxRect) drawBox(boxRect);
+        busy = false;
+      }
+
+      requestAnimationFrame(tick);
+    }
+
+    init();
+  </script>
+</body>
+</html>
